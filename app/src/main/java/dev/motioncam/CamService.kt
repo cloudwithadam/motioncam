@@ -48,7 +48,7 @@ class CamService : LifecycleService() {
         const val ANALYZE_EVERY_MS = 250L       // ~4 motion checks per second
         const val HITS_TO_TRIGGER = 2           // consecutive motion checks needed (~0.5 s)
         const val POST_MOTION_MS = 10_000L      // keep recording this long after motion stops
-        const val CLIP_MAX_BYTES = 14_000_000L  // under the ntfy.sh 15 MB attachment limit
+        const val CLIP_MAX_BYTES = 200_000_000L // safety cap per local clip file
         const val VIDEO_BITRATE = 1_500_000     // ~11 MB per 60 s at 720p
         const val ALERT_COOLDOWN_MS = 60_000L   // at most one "motion detected" text per minute
 
@@ -79,6 +79,10 @@ class CamService : LifecycleService() {
     private var lastCamError = 0L
     private var hits = 0
     private var notifText = ""
+
+    /** Set on the main thread when motion triggers; the analyzer turns the next frame into a snapshot. */
+    private class SnapRequest(val file: File, val clipName: String)
+    @Volatile private var snapRequest: SnapRequest? = null
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -148,16 +152,21 @@ class CamService : LifecycleService() {
                 val analysis = ImageAnalysis.Builder()
                     .setResolutionSelector(
                         ResolutionSelector.Builder().setResolutionStrategy(
-                            ResolutionStrategy(Size(320, 240), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
+                            ResolutionStrategy(Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
                         ).build()
                     )
+                    .setTargetRotation(rotation)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 analysis.setAnalyzer(analysisExec) { img ->
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastFrame < ANALYZE_EVERY_MS) { img.close(); return@setAnalyzer }
                     lastFrame = now
-                    val frac = try { detector.process(img) } finally { img.close() }
+                    val frac = try {
+                        val f = detector.process(img)
+                        snapRequest?.let { req -> snapRequest = null; sendSnapshot(img, req) }
+                        f
+                    } finally { img.close() }
                     main.post { onFrame(frac, now) }
                 }
 
@@ -217,13 +226,14 @@ class CamService : LifecycleService() {
         val vc = videoCapture ?: return
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val file = File(clipDir(this), "clip_$stamp.mp4")
+        val startMs = System.currentTimeMillis()
         val opts = FileOutputOptions.Builder(file)
             .setDurationLimitMillis(prefs.clipMaxSec * 1000L)
             .setFileSizeLimit(CLIP_MAX_BYTES)
             .build()
         try {
             recording = vc.output.prepareRecording(this, opts).start(mainExecutor) { ev ->
-                if (ev is VideoRecordEvent.Finalize) onClipDone(file, ev)
+                if (ev is VideoRecordEvent.Finalize) onClipDone(file, startMs, ev)
             }
             stopping = false
             CamStore.update { it.copy(mode = Mode.Recording, recordingSince = System.currentTimeMillis(), recordingFile = file.name) }
@@ -235,12 +245,26 @@ class CamService : LifecycleService() {
         }
         if (now - lastAlert > ALERT_COOLDOWN_MS) {
             lastAlert = now
-            val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-            Ntfy.send(this, "Motion detected", "Motion at $time - clip to follow", 5, "rotating_light")
+            // The analyzer grabs the next frame (~0.25 s) and sends it with the alert.
+            snapRequest = SnapRequest(File(cacheDir, "${file.nameWithoutExtension}_snap.jpg"), file.name)
         }
     }
 
-    private fun onClipDone(file: File, ev: VideoRecordEvent.Finalize) {
+    /** Runs on the analysis thread with a live frame. Falls back to a text alert if the image fails. */
+    private fun sendSnapshot(img: androidx.camera.core.ImageProxy, req: SnapRequest) {
+        val now = System.currentTimeMillis()
+        val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(now))
+        val msg = "Motion at $time - summary to follow"
+        try {
+            Images.snapshot(img, now, req.file)
+            Ntfy.sendFile(this, req.file, "Motion detected", msg, "rotating_light", priority = 5, deleteAfter = true)
+        } catch (e: Exception) {
+            Log.w(TAG, "snapshot failed", e)
+            Ntfy.send(this, "Motion detected", msg, 5, "rotating_light")
+        }
+    }
+
+    private fun onClipDone(file: File, startMs: Long, ev: VideoRecordEvent.Finalize) {
         recording = null
         stopping = false
         val okErrors = setOf(
@@ -251,7 +275,21 @@ class CamService : LifecycleService() {
         if (ev.error in okErrors && file.length() > 0) {
             val secs = ev.recordingStats.recordedDurationNanos / 1_000_000_000
             val mb = "%.1f".format(file.length() / 1_048_576.0)
-            Ntfy.sendFile(this, file, "Motion clip", "${file.name} (${secs}s, $mb MB)", "movie_camera")
+            val limit = prefs.attachLimitBytes
+            if (prefs.sendMode == "clip" && file.length() <= limit) {
+                Ntfy.sendFile(this, file, "Motion clip", "${file.name} (${secs}s, $mb MB)", "movie_camera")
+            } else {
+                // Contact sheet: built off the main thread (decoding 9 frames takes a moment).
+                val app = applicationContext
+                Thread {
+                    val sheet = Images.contactSheet(file, startMs, File(app.cacheDir, "${file.nameWithoutExtension}_sheet.jpg"), limit)
+                    if (sheet != null) {
+                        Ntfy.sendFile(app, sheet, "Motion summary", "${secs}s clip saved on phone: ${file.name}", "movie_camera", deleteAfter = true)
+                    } else {
+                        Ntfy.send(app, "Motion summary", "${secs}s clip saved on phone: ${file.name} (summary image failed)", 4, "movie_camera")
+                    }
+                }.start()
+            }
         } else {
             Log.w(TAG, "Recording failed: error=${ev.error} ${ev.cause}")
             if (file.length() == 0L) file.delete()

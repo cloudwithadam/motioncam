@@ -50,6 +50,18 @@ class Prefs(ctx: Context) {
         get() = sp.getInt("storageGb", 10)
         set(v) = sp.edit().putInt("storageGb", v).apply()
 
+    /** What goes to ntfy after a clip: "sheet" (contact sheet image) or "clip" (the MP4 itself). */
+    var sendMode: String
+        get() = sp.getString("sendMode", "sheet")!!
+        set(v) = sp.edit().putString("sendMode", v).apply()
+
+    /** Largest attachment the ntfy server accepts. Free ntfy.sh = 2 MB. */
+    var attachLimitMb: Int
+        get() = sp.getInt("attachLimitMb", 2)
+        set(v) = sp.edit().putInt("attachLimitMb", v).apply()
+
+    val attachLimitBytes: Long get() = attachLimitMb * 1024L * 1024L
+
     companion object {
         /** Sensitivity 1..10 (UI slider) mapped to trigger area %. */
         val SENSITIVITY_PCT = floatArrayOf(20f, 15f, 10f, 7f, 5f, 4f, 3f, 2f, 1.5f, 1f)

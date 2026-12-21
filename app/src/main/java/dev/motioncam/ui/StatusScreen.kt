@@ -156,8 +156,18 @@ fun StatusScreen(onArm: () -> Unit, onStop: () -> Unit, onOpenSettings: () -> Un
             InfoRow("Power", if (health.charging) "Charging · ${health.batteryPct}%" else "On battery · ${health.batteryPct}%",
                 if (health.charging) C.Green else C.Amber)
             InfoRow("Wi-Fi", if (health.wifi) "Connected" else "No internet", if (health.wifi) C.Green else C.Red)
+            val ntfyFailing = ntfy.lastErrorAt > ntfy.lastOk
+            InfoRow("ntfy", when {
+                ntfyFailing -> "Problem at ${hhmm(ntfy.lastErrorAt)}"
+                ntfy.lastOk > 0 -> "Last sent ${hhmm(ntfy.lastOk)}"
+                else -> "Nothing sent yet"
+            }, if (ntfyFailing) C.Amber else if (ntfy.lastOk > 0) C.Green else C.Muted)
             InfoRow("Battery restrictions", if (health.batteryExempt) "Off" else "Check settings",
                 if (health.batteryExempt) C.Green else C.Amber, divider = false, onClick = onOpenSettings)
+        }
+
+        if (ntfy.lastErrorAt > ntfy.lastOk && ntfy.lastError != null) {
+            Text("ntfy: ${ntfy.lastError}", fontSize = 13.sp, color = C.Amber, lineHeight = 18.sp)
         }
 
         if (onOpenLatest != null && st.mode != Mode.Recording) {

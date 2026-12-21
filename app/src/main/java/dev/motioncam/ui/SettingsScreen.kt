@@ -55,7 +55,9 @@ import dev.motioncam.CamStore
 import dev.motioncam.Mode
 import dev.motioncam.Ntfy
 import dev.motioncam.Prefs
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @SuppressLint("BatteryLife") // single-purpose sideloaded device; this exemption is the point
 @Composable
@@ -72,6 +74,14 @@ fun SettingsScreen() {
     var clipMax by remember { mutableIntStateOf(prefs.clipMaxSec) }
     var keepDays by remember { mutableIntStateOf(prefs.keepDays) }
     var storageGb by remember { mutableIntStateOf(prefs.storageGb) }
+    var sendMode by remember { mutableStateOf(prefs.sendMode) }
+    var attachMb by remember { mutableIntStateOf(prefs.attachLimitMb) }
+    val quota by Ntfy.quota.collectAsStateWithLifecycle()
+    var quotaError by remember { mutableStateOf<String?>(null) }
+    var quotaReload by remember { mutableIntStateOf(0) }
+    LaunchedEffect(quotaReload) {
+        quotaError = try { withContext(Dispatchers.IO) { Ntfy.fetchQuota(ctx) }; null } catch (e: Exception) { e.message ?: e.toString() }
+    }
     var exempt by remember { mutableStateOf(false) }
     var notifOk by remember { mutableStateOf(false) }
 
@@ -119,6 +129,46 @@ fun SettingsScreen() {
                         Ntfy.send(ctx, "MotionCam test", "Notifications are working", 3, "white_check_mark")
                         Toast.makeText(ctx, "Sent", Toast.LENGTH_SHORT).show()
                     }
+                }
+            }
+        }
+
+        SectionLabel("What's sent to ntfy")
+        Card {
+            Column(Modifier.padding(vertical = 4.dp)) {
+                Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("After each clip", fontSize = 14.sp, color = C.Text)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Chip("Summary image", sendMode == "sheet") { sendMode = "sheet"; prefs.sendMode = "sheet" }
+                        Chip("Full clip", sendMode == "clip") { sendMode = "clip"; prefs.sendMode = "clip" }
+                    }
+                    Text(
+                        if (sendMode == "sheet") "A photo with the alert, then one image of 9 frames from the clip. Works on free ntfy.sh."
+                        else "A photo with the alert, then the MP4 if it fits the limit below (otherwise the summary image). Needs a paid plan or your own server.",
+                        fontSize = 12.sp, color = C.Muted, lineHeight = 17.sp,
+                    )
+                }
+                HorizontalDivider(color = C.Line)
+                Choice("Server attachment limit", listOf(2, 15, 25, 100), attachMb, { "$it MB" }) { attachMb = it; prefs.attachLimitMb = it }
+                Text("Free ntfy.sh allows 2 MB. Nothing bigger than this is uploaded.", fontSize = 12.sp, color = C.Muted,
+                    modifier = Modifier.padding(bottom = 10.dp))
+                HorizontalDivider(color = C.Line)
+                Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("ntfy usage today", fontSize = 14.sp, color = C.Text)
+                        val q = quota
+                        Text(
+                            when {
+                                quotaError != null -> "Couldn't check: $quotaError"
+                                q == null -> "Checking…"
+                                else -> "${q.messagesRemaining} of ${q.messagesLimit} messages left · " +
+                                    "${mb(q.attachRemaining.coerceAtLeast(0))} attachment space left" +
+                                    (if (q.resetAt > 0) " · resets ${hhmm(q.resetAt)}" else "")
+                            },
+                            fontSize = 12.sp, color = if (quotaError != null) C.Amber else C.Muted, lineHeight = 17.sp,
+                        )
+                    }
+                    TextButton(onClick = { quotaReload++ }) { Text("Refresh", color = C.Text) }
                 }
             }
         }

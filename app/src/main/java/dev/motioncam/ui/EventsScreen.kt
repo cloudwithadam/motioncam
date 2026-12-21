@@ -1,13 +1,19 @@
 package dev.motioncam.ui
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -35,6 +42,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,14 +56,42 @@ import dev.motioncam.Prefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 
-private enum class Kind { Clip, Motion, System, Warn }
+private enum class Kind { Motion, System, Warn }
 
 private fun kindOf(m: NtfyMsg): Kind = when {
-    m.attUrl != null -> Kind.Clip
-    m.title.startsWith("Motion", ignoreCase = true) -> Kind.Motion
+    m.attName != null || m.title.startsWith("Motion", ignoreCase = true) -> Kind.Motion
     m.tags.any { it == "warning" || it == "rotating_light" } -> Kind.Warn
     else -> Kind.System
+}
+
+/** clip_X_snap.jpg / clip_X_sheet.jpg / clip_X.mp4 -> clip_X.mp4 */
+private fun clipNameFor(att: String): String =
+    att.removeSuffix("_snap.jpg").removeSuffix("_sheet.jpg").removeSuffix(".mp4") + ".mp4"
+
+private fun isImage(name: String?) = name != null && (name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png"))
+
+/** Downloads attachment images from ntfy (counts toward the daily traffic limit, so cached). */
+private object RemoteImages {
+    private val cache = LruCache<String, Bitmap>(24)
+    fun load(url: String): Bitmap? {
+        cache.get(url)?.let { return it }
+        val c = URL(url).openConnection() as HttpURLConnection
+        return try {
+            c.connectTimeout = 15_000
+            c.readTimeout = 30_000
+            if (c.responseCode !in 200..299) return null
+            val bytes = c.inputStream.use { it.readBytes() }
+            val opts = BitmapFactory.Options().apply { inSampleSize = if (bytes.size > 300_000) 2 else 1 }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.also { cache.put(url, it) }
+        } catch (e: Exception) {
+            null
+        } finally {
+            c.disconnect()
+        }
+    }
 }
 
 @Composable
@@ -83,8 +120,7 @@ fun EventsScreen(onPlay: (PlayItem) -> Unit) {
     val shown = msgs.filter {
         when (filter) {
             "Motion" -> kindOf(it) == Kind.Motion
-            "Clips" -> kindOf(it) == Kind.Clip
-            "System" -> kindOf(it) == Kind.System || kindOf(it) == Kind.Warn
+            "System" -> kindOf(it) != Kind.Motion
             else -> true
         }
     }
@@ -106,12 +142,12 @@ fun EventsScreen(onPlay: (PlayItem) -> Unit) {
                     "From ntfy · topic $short\n" + when {
                         loading -> "Loading…"
                         error != null -> "Couldn't reach ntfy: $error"
-                        else -> "Synced ${hhmm(syncedAt)} · ntfy.sh keeps the last 12 h"
+                        else -> "Synced ${hhmm(syncedAt)} · ntfy.sh keeps messages 12 h, pictures 3 h"
                     },
                     fontSize = 12.sp, color = if (error != null) C.Amber else C.Muted, lineHeight = 18.sp,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("All", "Motion", "Clips", "System").forEach { Chip(it, filter == it) { filter = it } }
+                    listOf("All", "Motion", "System").forEach { Chip(it, filter == it) { filter = it } }
                 }
             }
         }
@@ -128,12 +164,13 @@ private fun EventRow(m: NtfyMsg, onPlay: (PlayItem) -> Unit) {
     val ctx = LocalContext.current
     val kind = kindOf(m)
     val (tint, dot) = when (kind) {
-        Kind.Clip, Kind.Motion -> Color(0xFF3A1D1F) to C.Red
+        Kind.Motion -> Color(0xFF3A1D1F) to C.Red
         Kind.System -> Color(0xFF14302A) to C.Green
         Kind.Warn -> Color(0xFF3A2E14) to C.Amber
     }
-    val local = m.attName?.let { File(CamService.clipDir(ctx), it) }?.takeIf { it.exists() }
+    val local = m.attName?.let { File(CamService.clipDir(ctx), clipNameFor(it)) }?.takeIf { it.exists() }
     val expired = m.attExpires in 1..System.currentTimeMillis()
+    val playLocal = local?.let { { onPlay(PlayItem(whenLabel(it.lastModified()), it.name, file = it)) } }
 
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.Surface).padding(horizontal = 14.dp, vertical = 12.dp),
@@ -149,25 +186,41 @@ private fun EventRow(m: NtfyMsg, onPlay: (PlayItem) -> Unit) {
                 Text(if (isToday(m.time)) hhmm(m.time) else whenLabel(m.time), fontSize = 12.sp, fontFamily = C.Mono, color = C.Muted)
             }
             Text(m.message, fontSize = 13.sp, color = C.Muted)
-            if (kind == Kind.Clip) {
-                val item = when {
-                    local != null -> PlayItem(whenLabel(local.lastModified()), local.name, file = local)
-                    !expired && m.attUrl != null -> PlayItem(whenLabel(m.time), m.attName ?: "clip", url = m.attUrl)
-                    else -> null
+
+            // Picture from ntfy while it still exists there.
+            if (isImage(m.attName) && m.attUrl != null && !expired) {
+                val bmp by produceState<Bitmap?>(null, m.attUrl) { value = withContext(Dispatchers.IO) { RemoteImages.load(m.attUrl) } }
+                val b = bmp
+                Box(
+                    Modifier.padding(top = 6.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF1E2427))
+                        .let { if (playLocal != null) it.clickable(onClick = playLocal) else it }
+                        .let { if (b != null) it.aspectRatio(b.width.toFloat() / b.height) else it.height(160.dp) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (b != null) Image(b.asImageBitmap(), contentDescription = m.title, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                    else Text("Loading picture…", fontSize = 12.sp, color = C.Muted)
                 }
-                if (item != null) {
-                    Row(
-                        Modifier.padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).background(C.Line)
-                            .clickable { onPlay(item) }.heightIn(min = 36.dp).padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Filled.PlayArrow, null, tint = C.Text, modifier = Modifier.size(16.dp))
-                        Text(if (local != null) " Play clip" else " Play from ntfy", fontSize = 13.sp, color = C.Text)
-                    }
+            }
+            // Video attachment (Full clip mode) that is still on ntfy but not on the phone.
+            val remoteVideo = m.attName?.endsWith(".mp4") == true && m.attUrl != null && !expired && local == null
+            if (playLocal != null || remoteVideo) {
+                Row(
+                    Modifier.padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).background(C.Line)
+                        .clickable {
+                            if (playLocal != null) playLocal()
+                            else onPlay(PlayItem(whenLabel(m.time), m.attName ?: "clip", url = m.attUrl))
+                        }
+                        .heightIn(min = 36.dp).padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.PlayArrow, null, tint = C.Text, modifier = Modifier.size(16.dp))
+                    Text(if (playLocal != null) " Play full clip" else " Play from ntfy", fontSize = 13.sp, color = C.Text)
                 }
-                if (local == null && expired) {
-                    Text("Attachment expired on ntfy, and no local copy", fontSize = 12.sp, color = C.Amber)
-                }
+            }
+            if (m.attName != null && expired && local == null) {
+                Text("Expired on ntfy, and the clip is no longer on this phone", fontSize = 12.sp, color = C.Amber)
+            } else if (m.attName != null && expired) {
+                Text("Picture expired on ntfy (kept 3 h)", fontSize = 12.sp, color = C.Muted)
             }
         }
     }
