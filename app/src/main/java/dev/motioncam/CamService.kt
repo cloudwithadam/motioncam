@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -44,24 +45,21 @@ class CamService : LifecycleService() {
         private const val CHANNEL = "motioncam"
         private const val NOTIF_ID = 1
 
-        const val ARM_DELAY_MS = 30_000L        // time to leave the room after pressing Arm
         const val ANALYZE_EVERY_MS = 250L       // ~4 motion checks per second
         const val HITS_TO_TRIGGER = 2           // consecutive motion checks needed (~0.5 s)
         const val POST_MOTION_MS = 10_000L      // keep recording this long after motion stops
-        const val CLIP_MAX_MS = 45_000L         // keeps each clip under the ntfy.sh 15 MB limit
-        const val CLIP_MAX_BYTES = 14_000_000L
+        const val CLIP_MAX_BYTES = 14_000_000L  // under the ntfy.sh 15 MB attachment limit
         const val VIDEO_BITRATE = 1_500_000     // ~11 MB per 60 s at 720p
         const val ALERT_COOLDOWN_MS = 60_000L   // at most one "motion detected" text per minute
-        const val MAX_STORAGE_BYTES = 10L * 1024 * 1024 * 1024
-        const val MAX_AGE_MS = 14L * 24 * 3600 * 1000
-
-        @Volatile var status: String = "Stopped"
-            private set
-        @Volatile var running = false
-            private set
 
         fun clipDir(ctx: Context): File =
             (ctx.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: File(ctx.filesDir, "clips")).also { it.mkdirs() }
+
+        fun clips(ctx: Context): List<File> =
+            clipDir(ctx).listFiles { f -> f.name.endsWith(".mp4") && f.length() > 0 }
+                ?.sortedByDescending { it.lastModified() } ?: emptyList()
+
+        val running: Boolean get() = CamStore.state.value.mode != Mode.Stopped
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -74,13 +72,12 @@ class CamService : LifecycleService() {
     private var recording: Recording? = null
     private var stopping = false
 
-    private var armAt = 0L
+    private var armAtElapsed = 0L
     private var lastFrame = 0L
-    private var lastMotion = 0L
+    private var lastMotionElapsed = 0L
     private var lastAlert = 0L
     private var lastCamError = 0L
     private var hits = 0
-    private var triggerFrac = 0.03f
     private var notifText = ""
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -109,25 +106,26 @@ class CamService : LifecycleService() {
         }
         if (!started) {
             started = true
-            running = true
             acquireLocks()
-            triggerFrac = prefs.triggerPct / 100f
-            armAt = SystemClock.elapsedRealtime() + ARM_DELAY_MS
-            setStatus("Arming in ${ARM_DELAY_MS / 1000}s")
+            val delayMs = prefs.armDelaySec * 1000L
+            armAtElapsed = SystemClock.elapsedRealtime() + delayMs
+            val now = System.currentTimeMillis()
+            CamStore.update { CamState(mode = Mode.Arming, startedAt = now, armAt = now + delayMs, lastMotion = it.lastMotion) }
+            updateNotif()
             startCamera()
-            Ntfy.send(this, "MotionCam arming", "Armed in ${ARM_DELAY_MS / 1000}s", 2, "lock")
+            Ntfy.send(this, "MotionCam arming", "Armed in ${prefs.armDelaySec}s", 2, "lock")
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
-        running = false
         recording?.stop()
         recording = null
         analysisExec.shutdown()
         wakeLock?.let { if (it.isHeld) it.release() }
         wifiLock?.let { if (it.isHeld) it.release() }
-        status = "Stopped"
+        val lastMotion = CamStore.state.value.lastMotion
+        CamStore.update { CamState(lastMotion = lastMotion) }
         if (started) Ntfy.send(this, "MotionCam disarmed", "Monitoring stopped", 2, "unlock")
         super.onDestroy()
     }
@@ -174,7 +172,9 @@ class CamService : LifecycleService() {
                 videoCapture = vc
 
                 camera.cameraInfo.cameraState.observe(this) { st ->
-                    val err = st.error ?: return@observe
+                    val err = st.error
+                    CamStore.update { it.copy(error = err?.let { e -> "Camera error ${e.code}" }) }
+                    if (err == null) return@observe
                     val now = SystemClock.elapsedRealtime()
                     Log.w(TAG, "Camera error ${err.code}")
                     if (now - lastCamError > 10 * 60_000L) {
@@ -184,7 +184,7 @@ class CamService : LifecycleService() {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Camera setup failed", e)
-                setStatus("Camera failed: ${e.message}")
+                CamStore.update { it.copy(error = "Camera failed: ${e.message}") }
                 Ntfy.send(this, "MotionCam camera failed", e.toString(), 5, "rotating_light")
             }
         }, mainExecutor)
@@ -192,21 +192,25 @@ class CamService : LifecycleService() {
 
     /** Runs on the main thread for every analysed frame. */
     private fun onFrame(frac: Float, now: Long) {
-        if (!running) return
-        if (now < armAt) {
-            setStatus("Arming in ${(armAt - now) / 1000 + 1}s")
-            return
+        if (!started || CamStore.state.value.mode == Mode.Stopped) return
+        CamStore.update { it.copy(motionLevel = frac) }
+        if (now < armAtElapsed) return
+        if (CamStore.state.value.mode == Mode.Arming) {
+            CamStore.update { it.copy(mode = Mode.Armed) }
+            updateNotif()
         }
+        // Read every frame so sensitivity changes in Settings apply immediately.
+        val triggerFrac = prefs.triggerPct / 100f
         hits = if (frac >= triggerFrac) hits + 1 else 0
         if (hits >= HITS_TO_TRIGGER) {
-            lastMotion = now
+            lastMotionElapsed = now
+            CamStore.update { it.copy(lastMotion = System.currentTimeMillis()) }
             if (recording == null) startClip(now)
         }
-        if (recording != null && !stopping && now - lastMotion > POST_MOTION_MS) {
+        if (recording != null && !stopping && now - lastMotionElapsed > POST_MOTION_MS) {
             stopping = true
             recording?.stop()
         }
-        if (recording == null) setStatus("Armed - watching")
     }
 
     private fun startClip(now: Long) {
@@ -214,7 +218,7 @@ class CamService : LifecycleService() {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val file = File(clipDir(this), "clip_$stamp.mp4")
         val opts = FileOutputOptions.Builder(file)
-            .setDurationLimitMillis(CLIP_MAX_MS)
+            .setDurationLimitMillis(prefs.clipMaxSec * 1000L)
             .setFileSizeLimit(CLIP_MAX_BYTES)
             .build()
         try {
@@ -222,7 +226,8 @@ class CamService : LifecycleService() {
                 if (ev is VideoRecordEvent.Finalize) onClipDone(file, ev)
             }
             stopping = false
-            setStatus("Recording ${file.name}")
+            CamStore.update { it.copy(mode = Mode.Recording, recordingSince = System.currentTimeMillis(), recordingFile = file.name) }
+            updateNotif()
         } catch (e: Exception) {
             Log.e(TAG, "start recording failed", e)
             recording = null
@@ -251,30 +256,38 @@ class CamService : LifecycleService() {
             Log.w(TAG, "Recording failed: error=${ev.error} ${ev.cause}")
             if (file.length() == 0L) file.delete()
         }
-        if (running) setStatus("Armed - watching")
-        Thread { prune() }.start()
+        if (started && CamStore.state.value.mode == Mode.Recording) {
+            CamStore.update { it.copy(mode = Mode.Armed, recordingSince = 0, recordingFile = null) }
+            updateNotif()
+        }
+        val keepMs = prefs.keepDays * 24L * 3600 * 1000
+        val maxBytes = prefs.storageGb * 1024L * 1024 * 1024
+        Thread { prune(keepMs, maxBytes) }.start()
     }
 
-    /** Delete clips older than MAX_AGE_MS, then the oldest until under MAX_STORAGE_BYTES. */
-    private fun prune() {
+    /** Delete clips older than keepMs, then the oldest until under maxBytes. */
+    private fun prune(keepMs: Long, maxBytes: Long) {
         val files = clipDir(this).listFiles { f -> f.name.endsWith(".mp4") }?.sortedBy { it.lastModified() } ?: return
-        val cutoff = System.currentTimeMillis() - MAX_AGE_MS
+        val cutoff = System.currentTimeMillis() - keepMs
         var total = files.sumOf { it.length() }
         for (f in files) {
-            if (f.lastModified() < cutoff || total > MAX_STORAGE_BYTES) {
+            if (f.lastModified() < cutoff || total > maxBytes) {
                 total -= f.length()
                 f.delete()
             }
         }
     }
 
-    private fun setStatus(s: String) {
-        status = s
-        // Only touch the notification when the coarse state changes, not every countdown tick.
-        val coarse = s.substringBefore(" in ").substringBefore(" clip_")
-        if (coarse != notifText) {
-            notifText = coarse
-            getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotif(coarse))
+    private fun updateNotif() {
+        val text = when (CamStore.state.value.mode) {
+            Mode.Arming -> "Arming"
+            Mode.Armed -> "Armed - watching"
+            Mode.Recording -> "Recording"
+            Mode.Stopped -> "Stopped"
+        }
+        if (text != notifText) {
+            notifText = text
+            getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotif(text))
         }
     }
 
@@ -288,7 +301,7 @@ class CamService : LifecycleService() {
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
-        if (android.os.Build.VERSION.SDK_INT >= 31) {
+        if (Build.VERSION.SDK_INT >= 31) {
             b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         }
         return b.build()

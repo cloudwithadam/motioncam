@@ -32,4 +32,34 @@ class Prefs(ctx: Context) {
     var landscape: Boolean
         get() = sp.getBoolean("landscape", false)
         set(v) = sp.edit().putBoolean("landscape", v).apply()
+
+    var armDelaySec: Int
+        get() = sp.getInt("armDelaySec", 30)
+        set(v) = sp.edit().putInt("armDelaySec", v).apply()
+
+    /** Capped at 45 s so a clip stays under the ntfy.sh attachment size limit. */
+    var clipMaxSec: Int
+        get() = sp.getInt("clipMaxSec", 45).coerceIn(10, 45)
+        set(v) = sp.edit().putInt("clipMaxSec", v.coerceIn(10, 45)).apply()
+
+    var keepDays: Int
+        get() = sp.getInt("keepDays", 14)
+        set(v) = sp.edit().putInt("keepDays", v).apply()
+
+    var storageGb: Int
+        get() = sp.getInt("storageGb", 10)
+        set(v) = sp.edit().putInt("storageGb", v).apply()
+
+    companion object {
+        /** Sensitivity 1..10 (UI slider) mapped to trigger area %. */
+        val SENSITIVITY_PCT = floatArrayOf(20f, 15f, 10f, 7f, 5f, 4f, 3f, 2f, 1.5f, 1f)
+
+        fun sensitivityFor(pct: Float): Int {
+            var best = 0
+            for (i in SENSITIVITY_PCT.indices) {
+                if (kotlin.math.abs(SENSITIVITY_PCT[i] - pct) < kotlin.math.abs(SENSITIVITY_PCT[best] - pct)) best = i
+            }
+            return best + 1
+        }
+    }
 }

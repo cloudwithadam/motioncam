@@ -4,10 +4,10 @@ A minimal motion-triggered security camera for a spare Android phone.
 It records clips locally when something moves and sends alerts, with the clip attached, to [ntfy](https://ntfy.sh).
 
 - No cloud account, no Google account, no app store: install the APK yourself.
-- Tiny (under 1 MB), native Kotlin + CameraX, no UI frameworks.
+- Small (about 3 MB), native Kotlin + CameraX + Jetpack Compose.
 - Designed to run unattended for days on a phone that stays plugged in.
 
-> Status: early (v0.1). It works in a basic way but has not yet been tested on many devices.
+> Status: early (v0.2). It works in a basic way but has not yet been tested on many devices.
 
 ## Features
 
@@ -19,7 +19,15 @@ It records clips locally when something moves and sends alerts, with the clip at
   - the MP4 clip as an attachment once it finishes
   - armed/disarmed messages and camera errors
 - **Local storage** with automatic cleanup: clips are kept 14 days or up to 10 GB, oldest deleted first.
-- **Runs with the screen off** as a foreground service.
+- **Runs with the screen off and the phone locked** as a foreground service.
+
+### Screens
+
+- **Status** (home): big live state (Stopped / Arming countdown / Armed / Recording timer), last motion, clips today and stored, how long it's been running, and health checks for power, Wi-Fi, battery restrictions and ntfy delivery.
+- **Events**: the topic's recent messages read back from ntfy (ntfy.sh keeps about 12 hours), filterable by motion, clips and system. Clips play from the local copy, or from the ntfy attachment while it lasts.
+- **Clips**: everything stored on the phone, grouped by day with thumbnails, plus storage used. Tap to open the player.
+- **Player**: play, seek, step to older/newer clips, share or delete.
+- **Settings**: ntfy server and topic (copy, send test), a sensitivity slider with a live motion meter, orientation, arm delay, clip length, retention and storage limit, and a checklist of the battery settings that keep it running.
 
 **Not included:** live view, audio, cloud storage or remote viewing of past clips.
 
@@ -40,11 +48,11 @@ It records clips locally when something moves and sends alerts, with the clip at
 ## Setup
 
 1. Open MotionCam and allow **Camera** and **Notifications**.
-2. Tap **Allow running in background (battery)** and accept.
+2. In **Settings → Keep it running**, tap **Open** next to "Battery optimisation off" and accept.
 3. Check your phone maker's own battery or app-sleeping settings and exclude MotionCam there too. Many brands kill background apps on top of standard Android; [dontkillmyapp.com](https://dontkillmyapp.com) has instructions per brand.
 4. If your phone can limit charging (often called battery protection, e.g. stop at 80-85%), turn it on so the battery isn't held at 100% permanently.
-5. On first launch the app generates a random ntfy topic. Subscribe to that topic in the ntfy app on your own phone, then tap **Send test notification**.
-6. Point the camera, tick **Phone stands in landscape** if it does, tap **Arm**, and leave.
+5. On first launch the app generates a random ntfy topic. Copy it from Settings, subscribe to it in the ntfy app on your own phone, then tap **Send test**.
+6. Point the camera, set **Phone stands in landscape** in Settings if it does, tap **Arm** on the Status screen, and leave.
 
 ### Settings
 
@@ -52,10 +60,12 @@ It records clips locally when something moves and sends alerts, with the clip at
 |---|---|---|
 | ntfy server | `https://ntfy.sh` | Or your own ntfy server |
 | ntfy topic | random `motioncam-...` | Anyone who knows the topic can read it: keep it long and unguessable |
-| Trigger area % | 3 | % of the picture that must change. Lower = more sensitive |
-| Landscape | off | Sets the recorded video's orientation |
-
-Settings take effect the next time you arm.
+| Sensitivity | High (3 % of the picture) | Applies immediately, even while armed |
+| Landscape | off | Recorded video orientation; applies on next arm |
+| Arm delay | 30 s | 10 / 30 / 60 / 120 s |
+| Max clip length | 45 s | 15 / 30 / 45 s; capped to stay under the ntfy.sh attachment limit |
+| Keep clips for | 14 days | 3 / 7 / 14 / 30 days |
+| Storage limit | 10 GB | 2 / 5 / 10 / 20 GB; oldest clips are deleted first |
 
 ## How it works
 
@@ -65,7 +75,7 @@ Settings take effect the next time you arm.
 - `Ntfy` sends messages and clip uploads on one background thread, retrying up to 3 times.
 - Clips are stored in the app's own folder: `Android/data/dev.motioncam/files/Movies/`. Connect the phone to a computer over USB to copy them. They don't appear in the gallery and are deleted if the app is uninstalled.
 
-The timing values (arm delay, clip length, bitrate, storage limits) are constants at the top of [`CamService.kt`](app/src/main/java/dev/motioncam/CamService.kt).
+Fixed tuning values (analysis rate, post-motion recording time, bitrate, alert cooldown) are constants at the top of [`CamService.kt`](app/src/main/java/dev/motioncam/CamService.kt).
 
 ### ntfy.sh limits
 
