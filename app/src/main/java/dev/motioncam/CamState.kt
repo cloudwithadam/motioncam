@@ -17,6 +17,8 @@ data class CamState(
     /** Fraction (0..1) of the picture changing right now; only updates while the camera runs. */
     val motionLevel: Float = 0f,
     val error: String? = null,
+    /** e.g. "Landscape, top edge left (auto)". */
+    val orientation: String? = null,
 )
 
 object CamStore {

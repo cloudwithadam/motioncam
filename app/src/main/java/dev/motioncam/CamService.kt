@@ -69,6 +69,7 @@ class CamService : LifecycleService() {
 
     private var started = false
     private var videoCapture: VideoCapture<Recorder>? = null
+    private var analysisUc: ImageAnalysis? = null
     private var recording: Recording? = null
     private var stopping = false
 
@@ -147,7 +148,9 @@ class CamService : LifecycleService() {
         future.addListener({
             try {
                 val provider = future.get()
-                val rotation = if (prefs.landscape) Surface.ROTATION_90 else Surface.ROTATION_0
+                // Manual setting, or portrait until Auto has read the sensor (just below).
+                val manual = Orientation.manualRotation(prefs.orientation)
+                val rotation = manual ?: Surface.ROTATION_0
 
                 val analysis = ImageAnalysis.Builder()
                     .setResolutionSelector(
@@ -179,6 +182,12 @@ class CamService : LifecycleService() {
                 provider.unbindAll()
                 val camera = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, analysis, vc)
                 videoCapture = vc
+                analysisUc = analysis
+                if (manual != null) {
+                    CamStore.update { it.copy(orientation = Orientation.rotationName(manual)) }
+                } else {
+                    applyAutoOrientation() // first guess now; detected again when the countdown ends
+                }
 
                 camera.cameraInfo.cameraState.observe(this) { st ->
                     val err = st.error
@@ -207,6 +216,8 @@ class CamService : LifecycleService() {
         if (CamStore.state.value.mode == Mode.Arming) {
             CamStore.update { it.copy(mode = Mode.Armed) }
             updateNotif()
+            // The phone has been put down by now: lock in its final position for this session.
+            if (prefs.orientation == Orientation.AUTO) applyAutoOrientation()
         }
         // Read every frame so sensitivity changes in Settings apply immediately.
         val triggerFrac = prefs.triggerPct / 100f
@@ -219,6 +230,19 @@ class CamService : LifecycleService() {
         if (recording != null && !stopping && now - lastMotionElapsed > POST_MOTION_MS) {
             stopping = true
             recording?.stop()
+        }
+    }
+
+    /** Reads the motion sensor and points the camera outputs the right way up. */
+    private fun applyAutoOrientation() {
+        Orientation.detect(this) { detected ->
+            if (CamStore.state.value.mode == Mode.Stopped) return@detect
+            val r = detected ?: Surface.ROTATION_0
+            analysisUc?.targetRotation = r
+            if (recording == null) videoCapture?.targetRotation = r
+            val name = if (detected == null) "Portrait (phone is flat, can't tell)" else "${Orientation.rotationName(r)} (auto)"
+            Log.i(TAG, "Orientation: $name")
+            CamStore.update { it.copy(orientation = name) }
         }
     }
 

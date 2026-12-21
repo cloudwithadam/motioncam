@@ -29,9 +29,10 @@ class Prefs(ctx: Context) {
         get() = sp.getFloat("triggerPct", 3f)
         set(v) = sp.edit().putFloat("triggerPct", v.coerceIn(0.2f, 50f)).apply()
 
-    var landscape: Boolean
-        get() = sp.getBoolean("landscape", false)
-        set(v) = sp.edit().putBoolean("landscape", v).apply()
+    /** "auto" (detect when armed) or a manual position: portrait / left / right / upside. */
+    var orientation: String
+        get() = sp.getString("orientation", Orientation.AUTO)!!
+        set(v) = sp.edit().putString("orientation", v).apply()
 
     var armDelaySec: Int
         get() = sp.getInt("armDelaySec", 30)

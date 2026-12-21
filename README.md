@@ -7,7 +7,7 @@ It records clips locally when something moves and sends alerts, with the clip at
 - Small (about 3 MB), native Kotlin + CameraX + Jetpack Compose.
 - Designed to run unattended for days on a phone that stays plugged in.
 
-> Status: early (v0.3). It works in a basic way but has not yet been tested on many devices.
+> Status: early (v0.4). It works in a basic way but has not yet been tested on many devices.
 
 ## Features
 
@@ -28,7 +28,7 @@ It records clips locally when something moves and sends alerts, with the clip at
 - **Events**: the topic's recent messages read back from ntfy (ntfy.sh keeps about 12 hours), filterable by motion and system. Snapshots and summary images show inline while ntfy still has them; tap to play the full clip stored on the phone.
 - **Clips**: everything stored on the phone, grouped by day with thumbnails, plus storage used. Tap to open the player.
 - **Player**: play, seek, step to older/newer clips, share or delete.
-- **Settings**: ntfy server and topic (copy, send test), what to send after each clip, the server's attachment limit and today's remaining ntfy allowance, a sensitivity slider with a live motion meter, orientation, arm delay, clip length, retention and storage limit, and a checklist of the battery settings that keep it running.
+- **Settings**: ntfy server and topic (copy, send test), what to send after each clip, the server's attachment limit and today's remaining ntfy allowance, a sensitivity slider with a live motion meter, orientation (auto or manual), arm delay, clip length, retention and storage limit, and a checklist of the battery settings that keep it running.
 
 **Not included:** live view, audio, cloud storage or remote viewing of past clips.
 
@@ -53,7 +53,7 @@ It records clips locally when something moves and sends alerts, with the clip at
 3. Check your phone maker's own battery or app-sleeping settings and exclude MotionCam there too. Many brands kill background apps on top of standard Android; [dontkillmyapp.com](https://dontkillmyapp.com) has instructions per brand.
 4. If your phone can limit charging (often called battery protection, e.g. stop at 80-85%), turn it on so the battery isn't held at 100% permanently.
 5. On first launch the app generates a random ntfy topic. Copy it from Settings, subscribe to it in the ntfy app on your own phone, then tap **Send test**.
-6. Point the camera, set **Phone stands in landscape** in Settings if it does, tap **Arm** on the Status screen, and leave.
+6. Tap **Arm** on the Status screen, stand the phone where it should watch (any way up), and leave. Orientation is detected when the countdown ends and shown on the Status screen.
 
 ### Settings
 
@@ -64,7 +64,7 @@ It records clips locally when something moves and sends alerts, with the clip at
 | After each clip | Summary image | Or "Full clip" for a paid ntfy plan or your own server |
 | Server attachment limit | 2 MB | Nothing larger is uploaded. Free ntfy.sh allows 2 MB |
 | Sensitivity | High (3 % of the picture) | Applies immediately, even while armed |
-| Landscape | off | Recorded video orientation; applies on next arm |
+| Orientation | Auto | Detected from the motion sensor when the arm countdown ends, so video and pictures are upright whichever way the phone stands. Manual: Portrait / Top edge left / Top edge right / Upside down (use if the phone lies flat) |
 | Arm delay | 30 s | 10 / 30 / 60 / 120 s |
 | Max clip length | 45 s | 15 / 30 / 45 s; capped to stay under the ntfy.sh attachment limit |
 | Keep clips for | 14 days | 3 / 7 / 14 / 30 days |

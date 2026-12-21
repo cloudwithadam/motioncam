@@ -15,6 +15,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -54,11 +56,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.motioncam.CamStore
 import dev.motioncam.Mode
 import dev.motioncam.Ntfy
+import dev.motioncam.Orientation
 import dev.motioncam.Prefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalLayoutApi::class)
 @SuppressLint("BatteryLife") // single-purpose sideloaded device; this exemption is the point
 @Composable
 fun SettingsScreen() {
@@ -69,7 +73,7 @@ fun SettingsScreen() {
     var server by remember { mutableStateOf(prefs.server) }
     var topic by remember { mutableStateOf(prefs.topic) }
     var sens by remember { mutableIntStateOf(Prefs.sensitivityFor(prefs.triggerPct)) }
-    var landscape by remember { mutableStateOf(prefs.landscape) }
+    var orientation by remember { mutableStateOf(prefs.orientation) }
     var armDelay by remember { mutableIntStateOf(prefs.armDelaySec) }
     var clipMax by remember { mutableIntStateOf(prefs.clipMaxSec) }
     var keepDays by remember { mutableIntStateOf(prefs.keepDays) }
@@ -203,9 +207,18 @@ fun SettingsScreen() {
                 }
                 Text("Wave a hand in front of the camera: if the bar passes the line, it triggers.", fontSize = 12.sp, color = C.Muted)
                 HorizontalDivider(color = C.Line, modifier = Modifier.padding(top = 10.dp))
-                Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Phone stands in landscape", fontSize = 14.sp, color = C.Text, modifier = Modifier.weight(1f))
-                    Switch(checked = landscape, onCheckedChange = { landscape = it; prefs.landscape = it })
+                Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Orientation", fontSize = 14.sp, color = C.Text)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        (listOf(Orientation.AUTO) + Orientation.MANUAL).forEach { o ->
+                            Chip(Orientation.label(o), orientation == o) { orientation = o; prefs.orientation = o }
+                        }
+                    }
+                    Text(
+                        if (orientation == Orientation.AUTO) "Detected from the motion sensor when the arm countdown ends, so video and pictures come out upright whichever way the phone stands."
+                        else "Fixed. Use this if the phone lies flat or Auto gets it wrong. \"Top edge left\" means the phone is turned on its side with its top on the left.",
+                        fontSize = 12.sp, color = C.Muted, lineHeight = 17.sp,
+                    )
                 }
                 HorizontalDivider(color = C.Line)
                 Choice("Arm delay", listOf(10, 30, 60, 120), armDelay, { "${it}s" }) { armDelay = it; prefs.armDelaySec = it }

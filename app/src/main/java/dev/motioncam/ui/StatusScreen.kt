@@ -153,6 +153,7 @@ fun StatusScreen(onArm: () -> Unit, onStop: () -> Unit, onOpenSettings: () -> Un
         }
 
         Card {
+            if (st.mode != Mode.Stopped && st.orientation != null) InfoRow("Orientation", st.orientation!!)
             InfoRow("Power", if (health.charging) "Charging · ${health.batteryPct}%" else "On battery · ${health.batteryPct}%",
                 if (health.charging) C.Green else C.Amber)
             InfoRow("Wi-Fi", if (health.wifi) "Connected" else "No internet", if (health.wifi) C.Green else C.Red)
