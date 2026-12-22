@@ -62,24 +62,25 @@ object Images {
     }
 
     /**
-     * A 3x3 grid of frames spread across the clip, each labelled with its time, plus a header line.
-     * About 1456x1136 (landscape) or 1096x1496 (portrait). Re-encoded smaller until it fits [limitBytes].
-     * Returns null if no frames could be read.
+     * A 3x3 grid of the clip's busiest moments (see [Moments.pick]), each labelled with its time and with
+     * red boxes around what moved, plus a header line. About 1456x1136 (landscape) or 1096x1496 (portrait).
+     * Re-encoded smaller until it fits [limitBytes]. Returns null if no frames could be read.
      */
-    fun contactSheet(clip: File, startMs: Long, out: File, limitBytes: Long): File? {
+    fun contactSheet(
+        clip: File, startMs: Long, out: File, limitBytes: Long,
+        samples: List<Moment> = emptyList(), minFrac: Float = 0.003f,
+    ): File? {
         val r = MediaMetadataRetriever()
-        val frames = ArrayList<Pair<Long, Bitmap?>>()
+        val frames = ArrayList<Pair<Moment, Bitmap?>>()
         try {
             r.setDataSource(clip.path)
             val durMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: return null
             if (durMs <= 0) return null
-            val n = 9
-            for (i in 0 until n) {
-                val t = durMs * (2 * i + 1) / (2 * n) // middle of each ninth
+            for (m in Moments.pick(samples, durMs, 9, minFrac)) {
                 val bmp = runCatching {
-                    r.getScaledFrameAtTime(t * 1000, MediaMetadataRetriever.OPTION_CLOSEST, 480, 480)
+                    r.getScaledFrameAtTime(m.tMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST, 480, 480)
                 }.getOrNull()
-                frames += t to bmp
+                frames += m to bmp
             }
             val first = frames.firstNotNullOfOrNull { it.second } ?: return null
             val portrait = first.height > first.width
@@ -98,8 +99,11 @@ object Images {
             c.drawText(title, gap + 12f, header / 2f + 10f, hp)
 
             val black = Paint().apply { color = Color.BLACK }
+            val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(255, 64, 64); style = Paint.Style.STROKE; strokeWidth = 3f
+            }
             val filter = Paint(Paint.FILTER_BITMAP_FLAG)
-            frames.forEachIndexed { i, (t, bmp) ->
+            frames.forEachIndexed { i, (m, bmp) ->
                 val x = gap + (i % 3) * (cw + gap)
                 val y = header + gap + (i / 3) * (ch + gap)
                 val cell = RectF(x.toFloat(), y.toFloat(), (x + cw).toFloat(), (y + ch).toFloat())
@@ -110,8 +114,15 @@ object Images {
                     val dh = bmp.height * s
                     val dst = RectF(cell.centerX() - dw / 2, cell.centerY() - dh / 2, cell.centerX() + dw / 2, cell.centerY() + dh / 2)
                     c.drawBitmap(bmp, null, dst, filter)
+                    val va = bmp.width.toFloat() / bmp.height
+                    for (b in m.boxes) {
+                        val v = Moments.toVideo(b, m.aspect, va) ?: continue
+                        c.drawRect(
+                            dst.left + v.l * dw, dst.top + v.t * dh, dst.left + v.r * dw, dst.top + v.b * dh, boxPaint,
+                        )
+                    }
                 }
-                label(c, timeFmt.format(Date(startMs + t)), cell.left + 6f, cell.bottom - 6f, 22f)
+                label(c, timeFmt.format(Date(startMs + m.tMs)), cell.left + 6f, cell.bottom - 6f, 22f)
             }
             frames.forEach { it.second?.recycle() }
 

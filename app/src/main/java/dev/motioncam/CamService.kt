@@ -248,12 +248,12 @@ class CamService : LifecycleService() {
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastFrame < ANALYZE_EVERY_MS) { img.close(); return@setAnalyzer }
                     lastFrame = now
-                    val frac = try {
+                    val motion = try {
                         val f = detector.process(img)
                         snapRequest?.let { req -> snapRequest = null; sendSnapshot(img, req) }
                         f
                     } finally { img.close() }
-                    main.post { onFrame(frac, now) }
+                    main.post { onFrame(motion, now) }
                 }
 
                 val recorder = Recorder.Builder()
@@ -292,7 +292,12 @@ class CamService : LifecycleService() {
     }
 
     /** Runs on the main thread for every analysed frame. */
-    private fun onFrame(frac: Float, now: Long) {
+    private fun onFrame(motion: Motion, now: Long) {
+        val frac = motion.frac
+        // Motion timeline of the clip being recorded, used to pick the summary frames.
+        clipTrack?.let { tr ->
+            if (tr.samples.size < 1000) tr.samples += Moment(now - tr.t0Elapsed, frac, motion.boxes, motion.aspect)
+        }
         if (!started || CamStore.state.value.mode == Mode.Stopped) return
         CamStore.update { it.copy(motionLevel = frac) }
         if (now < armAtElapsed) return
@@ -329,20 +334,39 @@ class CamService : LifecycleService() {
         }
     }
 
+    /** Motion samples for one clip. Times are re-based when the video actually starts. */
+    private class ClipTrack(var t0Elapsed: Long, var t0Wall: Long) {
+        val samples = ArrayList<Moment>()
+    }
+    private var clipTrack: ClipTrack? = null
+
     private fun startClip(now: Long) {
         val vc = videoCapture ?: return
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val file = File(clipDir(this), "clip_$stamp.mp4")
         val startMs = System.currentTimeMillis()
+        val track = ClipTrack(now, startMs)
         val opts = FileOutputOptions.Builder(file)
             .setDurationLimitMillis(prefs.clipMaxSec * 1000L)
             .setFileSizeLimit(CLIP_MAX_BYTES)
             .build()
         try {
             recording = vc.output.prepareRecording(this, opts).start(mainExecutor) { ev ->
-                if (ev is VideoRecordEvent.Finalize) onClipDone(file, startMs, ev)
+                val tr = track
+                if (ev is VideoRecordEvent.Start) {
+                    // Video time 0 is now: shift samples taken while the recorder was starting.
+                    val shift = SystemClock.elapsedRealtime() - tr.t0Elapsed
+                    for (i in tr.samples.indices) tr.samples[i] = tr.samples[i].copy(tMs = tr.samples[i].tMs - shift)
+                    tr.t0Elapsed += shift
+                    tr.t0Wall = System.currentTimeMillis()
+                }
+                if (ev is VideoRecordEvent.Finalize) {
+                    if (clipTrack === tr) clipTrack = null
+                    onClipDone(file, tr, ev)
+                }
             }
             stopping = false
+            clipTrack = track
             clipsSinceBeat++
             CamStore.update { it.copy(mode = Mode.Recording, recordingSince = System.currentTimeMillis(), recordingFile = file.name) }
             updateNotif()
@@ -372,7 +396,10 @@ class CamService : LifecycleService() {
         }
     }
 
-    private fun onClipDone(file: File, startMs: Long, ev: VideoRecordEvent.Finalize) {
+    private fun onClipDone(file: File, track: ClipTrack, ev: VideoRecordEvent.Finalize) {
+        val startMs = track.t0Wall
+        val samples = track.samples.toList()
+        val minFrac = prefs.triggerPct / 100f * 0.3f
         recording = null
         stopping = false
         val okErrors = setOf(
@@ -390,7 +417,9 @@ class CamService : LifecycleService() {
                 // Contact sheet: built off the main thread (decoding 9 frames takes a moment).
                 val app = applicationContext
                 Thread {
-                    val sheet = Images.contactSheet(file, startMs, File(app.cacheDir, "${file.nameWithoutExtension}_sheet.jpg"), limit)
+                    val sheet = Images.contactSheet(
+                        file, startMs, File(app.cacheDir, "${file.nameWithoutExtension}_sheet.jpg"), limit, samples, minFrac,
+                    )
                     if (sheet != null) {
                         Ntfy.sendFile(app, sheet, "Motion summary", "${secs}s clip saved on phone: ${file.name}", "movie_camera", deleteAfter = true)
                     } else {
