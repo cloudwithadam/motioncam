@@ -7,7 +7,7 @@ It records clips locally when something moves and sends alerts, with the clip at
 - Small (about 3 MB), native Kotlin + CameraX + Jetpack Compose.
 - Designed to run unattended for days on a phone that stays plugged in.
 
-> Status: early (v0.6). It works in a basic way but has not yet been tested on many devices.
+> Status: early (v0.7). It works in a basic way but has not yet been tested on many devices.
 
 ## Features
 
@@ -16,7 +16,7 @@ It records clips locally when something moves and sends alerts, with the clip at
 - **Records only on motion**: 720p H.264 MP4, continues 10 s after motion stops, clips capped at 45 s. Full clips stay on the phone.
 - **ntfy alerts**:
   - an immediate **"Motion detected" message with a snapshot photo** (at most one a minute)
-  - a **"Motion summary" image** when the clip ends: a 3x3 grid of the clip's **busiest moments**, each with its time and **red boxes around what moved**. Quiet stretches (like the 10 s after motion stops) are skipped
+  - a **"Motion summary" image** when the clip ends: a 3x3 grid of the clip's **busiest moments**, each with its time. Quiet stretches (like the 10 s after motion stops) are skipped
   - optionally the MP4 itself instead, if your ntfy server accepts files that large (see [ntfy limits](#ntfy-limits))
   - armed/disarmed messages and camera errors
   - **power alerts**: "unplugged" as soon as the charger is disconnected (after 5 s, to ignore cable wiggles), "power restored", and low-battery warnings at 50 / 20 / 10 / 5 % while unplugged
@@ -80,7 +80,7 @@ It records clips locally when something moves and sends alerts, with the clip at
 - `CamService` is a foreground service of type `camera`. It holds a partial wake lock and a Wi-Fi lock so detection and uploads keep working with the screen off.
 - CameraX binds two streams to the rear camera: a small `ImageAnalysis` stream (640x480) for detection and snapshots and a `VideoCapture` stream that only records when triggered.
 - `Images` turns a detector frame into the snapshot and builds the summary image from the finished clip, re-compressing it until it fits the attachment limit.
-- `MotionDetector` averages brightness into a 32x24 grid and counts cells that changed compared with the previous check. Two motion checks in a row (about 0.5 s) start a recording. It also returns boxes around the largest clusters of changed cells.
+- `MotionDetector` averages brightness into a 32x24 grid and counts cells that changed compared with the previous check. Two motion checks in a row (about 0.5 s) start a recording.
 - During a recording every motion check is kept. `Moments` then picks the 9 summary frames: the strongest motion first, spaced out so one burst doesn't fill the grid, then fill-ins around the motion if the event was short.
 - `Ntfy` sends messages and clip uploads on one background thread, retrying up to 3 times.
 - Clips are stored in the app's own folder: `Android/data/dev.motioncam/files/Movies/`. Connect the phone to a computer over USB to copy them. They don't appear in the gallery and are deleted if the app is uninstalled.

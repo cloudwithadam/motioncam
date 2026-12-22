@@ -248,12 +248,12 @@ class CamService : LifecycleService() {
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastFrame < ANALYZE_EVERY_MS) { img.close(); return@setAnalyzer }
                     lastFrame = now
-                    val motion = try {
+                    val frac = try {
                         val f = detector.process(img)
                         snapRequest?.let { req -> snapRequest = null; sendSnapshot(img, req) }
                         f
                     } finally { img.close() }
-                    main.post { onFrame(motion, now) }
+                    main.post { onFrame(frac, now) }
                 }
 
                 val recorder = Recorder.Builder()
@@ -292,11 +292,10 @@ class CamService : LifecycleService() {
     }
 
     /** Runs on the main thread for every analysed frame. */
-    private fun onFrame(motion: Motion, now: Long) {
-        val frac = motion.frac
+    private fun onFrame(frac: Float, now: Long) {
         // Motion timeline of the clip being recorded, used to pick the summary frames.
         clipTrack?.let { tr ->
-            if (tr.samples.size < 1000) tr.samples += Moment(now - tr.t0Elapsed, frac, motion.boxes, motion.aspect)
+            if (tr.samples.size < 1000) tr.samples += Moment(now - tr.t0Elapsed, frac)
         }
         if (!started || CamStore.state.value.mode == Mode.Stopped) return
         CamStore.update { it.copy(motionLevel = frac) }
