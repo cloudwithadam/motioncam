@@ -4,8 +4,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -51,6 +53,8 @@ class CamService : LifecycleService() {
         const val CLIP_MAX_BYTES = 200_000_000L // safety cap per local clip file
         const val VIDEO_BITRATE = 1_500_000     // ~11 MB per 60 s at 720p
         const val ALERT_COOLDOWN_MS = 60_000L   // at most one "motion detected" text per minute
+        const val POWER_DEBOUNCE_MS = 5_000L    // ignore cable wiggles shorter than this
+        val LOW_BATTERY_STEPS = intArrayOf(50, 20, 10, 5) // warn once at each level while unplugged
 
         fun clipDir(ctx: Context): File =
             (ctx.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: File(ctx.filesDir, "clips")).also { it.mkdirs() }
@@ -84,6 +88,21 @@ class CamService : LifecycleService() {
     /** Set on the main thread when motion triggers; the analyzer turns the next frame into a snapshot. */
     private class SnapRequest(val file: File, val clipName: String)
     @Volatile private var snapRequest: SnapRequest? = null
+
+    // Power alerts
+    private var plugged: Boolean? = null       // last reported state
+    private var pendingPlugged: Boolean? = null
+    private var lowWarnedAt = 101              // lowest step already warned about since unplugging
+    private var lastPct = 100
+    private val powerCheck = Runnable { reportPower() }
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { onBattery(i) }
+    }
+
+    // Heartbeat
+    private var clipsSinceBeat = 0
+    private var lastBeatAt = 0L
+    private val heartbeat = Runnable { sendHeartbeat() }
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -119,11 +138,18 @@ class CamService : LifecycleService() {
             updateNotif()
             startCamera()
             Ntfy.send(this, "MotionCam arming", "Armed in ${prefs.armDelaySec}s", 2, "lock")
+            // Sticky broadcast: delivers the current state at once, then every change.
+            registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            lastBeatAt = now
+            scheduleHeartbeat()
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        main.removeCallbacks(heartbeat)
+        main.removeCallbacks(powerCheck)
+        if (started) runCatching { unregisterReceiver(batteryReceiver) }
         recording?.stop()
         recording = null
         analysisExec.shutdown()
@@ -133,6 +159,63 @@ class CamService : LifecycleService() {
         CamStore.update { CamState(lastMotion = lastMotion) }
         if (started) Ntfy.send(this, "MotionCam disarmed", "Monitoring stopped", 2, "unlock")
         super.onDestroy()
+    }
+
+    /** Every battery change. Power changes are reported after they've held for a few seconds. */
+    private fun onBattery(i: Intent) {
+        val b = DeviceStats.fromIntent(i) ?: return
+        lastPct = b.pct
+        if (plugged == null) { plugged = b.plugged; return } // state at arm time: no alert
+        if (b.plugged != plugged) {
+            if (pendingPlugged != b.plugged) {
+                pendingPlugged = b.plugged
+                main.removeCallbacks(powerCheck)
+                main.postDelayed(powerCheck, POWER_DEBOUNCE_MS)
+            }
+        } else if (pendingPlugged != null) {
+            pendingPlugged = null // flipped back within the debounce window
+            main.removeCallbacks(powerCheck)
+        }
+        if (!b.plugged) {
+            val step = LOW_BATTERY_STEPS.firstOrNull { b.pct <= it && it < lowWarnedAt }
+            if (step != null && plugged == false) {
+                lowWarnedAt = LOW_BATTERY_STEPS.filter { b.pct <= it }.min()
+                Ntfy.send(this, "MotionCam battery ${b.pct}%", "Running on battery. Plug the phone back in.",
+                    if (b.pct <= 20) 5 else 4, "battery,warning")
+            }
+        }
+    }
+
+    private fun reportPower() {
+        val now = pendingPlugged ?: return
+        pendingPlugged = null
+        if (now == plugged) return
+        plugged = now
+        if (now) {
+            lowWarnedAt = 101
+            Ntfy.send(this, "MotionCam power restored", "Charger connected again.", 3, "electric_plug,white_check_mark")
+        } else {
+            // The unplug alert already shows the level: only warn at the next step down.
+            lowWarnedAt = LOW_BATTERY_STEPS.filter { lastPct <= it }.minOrNull() ?: 101
+            Ntfy.send(this, "MotionCam unplugged!", "Power was disconnected. Running on battery.", 5, "electric_plug,warning")
+        }
+    }
+
+    private fun scheduleHeartbeat() {
+        main.removeCallbacks(heartbeat)
+        val h = prefs.heartbeatHours
+        if (h > 0) main.postDelayed(heartbeat, h * 3_600_000L)
+    }
+
+    private fun sendHeartbeat() {
+        val now = System.currentTimeMillis()
+        val n = clipsSinceBeat
+        clipsSinceBeat = 0
+        val since = DeviceStats.duration(now - lastBeatAt)
+        lastBeatAt = now
+        val events = when (n) { 0 -> "No motion"; 1 -> "1 motion clip"; else -> "$n motion clips" }
+        Ntfy.send(this, "MotionCam OK", "Still armed. $events in the last $since.", 2, "white_check_mark")
+        scheduleHeartbeat()
     }
 
     @Suppress("DEPRECATION")
@@ -260,6 +343,7 @@ class CamService : LifecycleService() {
                 if (ev is VideoRecordEvent.Finalize) onClipDone(file, startMs, ev)
             }
             stopping = false
+            clipsSinceBeat++
             CamStore.update { it.copy(mode = Mode.Recording, recordingSince = System.currentTimeMillis(), recordingFile = file.name) }
             updateNotif()
         } catch (e: Exception) {

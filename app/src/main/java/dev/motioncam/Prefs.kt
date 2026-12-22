@@ -61,6 +61,11 @@ class Prefs(ctx: Context) {
         get() = sp.getInt("attachLimitMb", 2)
         set(v) = sp.edit().putInt("attachLimitMb", v).apply()
 
+    /** "Still running" message every this many hours while armed. 0 = off. */
+    var heartbeatHours: Int
+        get() = sp.getInt("heartbeatHours", 4)
+        set(v) = sp.edit().putInt("heartbeatHours", v).apply()
+
     val attachLimitBytes: Long get() = attachLimitMb * 1024L * 1024L
 
     companion object {

@@ -61,10 +61,10 @@ object Ntfy {
 
     fun send(ctx: Context, title: String, message: String, priority: Int = 3, tags: String = "") {
         val app = ctx.applicationContext
-        val body = message.toByteArray()
         exec.execute {
             if (isPaused()) return@execute
             val p = Prefs(app)
+            val body = withFooter(app, message).toByteArray()
             withRetry("send '$title'") {
                 request(topicUrl(p), "POST", headers(title, priority, tags), body.size.toLong()) { it.write(body) }
             }
@@ -96,9 +96,11 @@ object Ntfy {
                         fail("ntfy attachment space full (frees up as old ones expire)"); return@execute
                     }
                 }
-                val h = headers(title, priority, tags) + ("Filename" to file.name) + ("Message" to message)
+                val h = headers(title, priority, tags) + ("Filename" to file.name)
+                // Message as a query parameter: headers can't carry UTF-8 (emoji, °) reliably.
+                val url = topicUrl(p) + "?message=" + URLEncoder.encode(withFooter(app, message), "UTF-8")
                 withRetry("upload ${file.name}") {
-                    request(topicUrl(p), "PUT", h, size) { out -> file.inputStream().use { it.copyTo(out, 64 * 1024) } }
+                    request(url, "PUT", h, size) { out -> file.inputStream().use { it.copyTo(out, 64 * 1024) } }
                 }
                 _quota.value = _quota.value?.copy(fetchedAt = 0) // re-read before the next upload
             } finally {
@@ -176,6 +178,12 @@ object Ntfy {
         } finally {
             c.disconnect()
         }
+    }
+
+    /** Adds the phone status line (battery, power, Wi-Fi, storage...) to a message. */
+    private fun withFooter(ctx: Context, message: String): String {
+        val f = DeviceStats.footer(ctx)
+        return if (f.isEmpty()) message else "$message\n\n$f"
     }
 
     private fun topicUrl(p: Prefs) = "${p.server}/${p.topic}"

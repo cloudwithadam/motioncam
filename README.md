@@ -7,7 +7,7 @@ It records clips locally when something moves and sends alerts, with the clip at
 - Small (about 3 MB), native Kotlin + CameraX + Jetpack Compose.
 - Designed to run unattended for days on a phone that stays plugged in.
 
-> Status: early (v0.4). It works in a basic way but has not yet been tested on many devices.
+> Status: early (v0.5). It works in a basic way but has not yet been tested on many devices.
 
 ## Features
 
@@ -19,6 +19,10 @@ It records clips locally when something moves and sends alerts, with the clip at
   - a **"Motion summary" image** when the clip ends: a 3x3 grid of frames across the clip, each with its time
   - optionally the MP4 itself instead, if your ntfy server accepts files that large (see [ntfy limits](#ntfy-limits))
   - armed/disarmed messages and camera errors
+  - **power alerts**: "unplugged" as soon as the charger is disconnected (after 5 s, to ignore cable wiggles), "power restored", and low-battery warnings at 50 / 20 / 10 / 5 % while unplugged
+  - a **"still running" message** every 4 hours while armed (2 / 4 / 8 / 12 h or off), with the number of motion clips since the last one, so silence means "nothing happened" and not "the camera died"
+- **Phone status on every message**: each ntfy message ends with a line like
+  `🔋 87% ⚡ plugged in · 🌡 34°C · 📶 good (-55 dBm) · 💾 41.2 GB free · armed 3h12m · 4 clips today`
 - **Local storage** with automatic cleanup: clips are kept 14 days or up to 10 GB, oldest deleted first.
 - **Runs with the screen off and the phone locked** as a foreground service.
 
@@ -65,6 +69,7 @@ It records clips locally when something moves and sends alerts, with the clip at
 | Server attachment limit | 2 MB | Nothing larger is uploaded. Free ntfy.sh allows 2 MB |
 | Sensitivity | High (3 % of the picture) | Applies immediately, even while armed |
 | Orientation | Auto | Detected from the motion sensor when the arm countdown ends, so video and pictures are upright whichever way the phone stands. Manual: Portrait / Top edge left / Top edge right / Upside down (use if the phone lies flat) |
+| "Still running" message | 4 h | 2 / 4 / 8 / 12 h or off |
 | Arm delay | 30 s | 10 / 30 / 60 / 120 s |
 | Max clip length | 45 s | 15 / 30 / 45 s; capped to stay under the ntfy.sh attachment limit |
 | Keep clips for | 14 days | 3 / 7 / 14 / 30 days |
@@ -94,7 +99,7 @@ Free ntfy.sh (no account) applies these limits per IP address. The server report
 | Message history | 12 hours |
 | Attachment traffic | about 350 MB per day |
 
-MotionCam is built to fit them: each motion event is two messages (snapshot alert, then summary image), about 0.3-0.6 MB in total. The Settings screen shows how much of today's allowance is left, and the app stops uploading rather than hitting a limit. If the server refuses something (too large, limit reached), the reason appears on the Status screen and the app doesn't keep retrying.
+MotionCam is built to fit them: each motion event is two messages (snapshot alert, then summary image), about 0.3-0.6 MB in total, and the "still running" message adds 6 a day at the default 4 hours. The Settings screen shows how much of today's allowance is left, and the app stops uploading rather than hitting a limit. If the server refuses something (too large, limit reached), the reason appears on the Status screen and the app doesn't keep retrying.
 
 **Keep pictures past the 3-hour expiry:** in the ntfy app on the phone you receive alerts on, turn on **Settings > Auto download attachments** with a size limit of at least 2 MB. Attachments are then saved on that phone as they arrive, even overnight. Full-quality clips are always kept on the camera phone.
 

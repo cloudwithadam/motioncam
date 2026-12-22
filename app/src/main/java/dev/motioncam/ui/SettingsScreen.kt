@@ -80,6 +80,7 @@ fun SettingsScreen() {
     var storageGb by remember { mutableIntStateOf(prefs.storageGb) }
     var sendMode by remember { mutableStateOf(prefs.sendMode) }
     var attachMb by remember { mutableIntStateOf(prefs.attachLimitMb) }
+    var heartbeat by remember { mutableIntStateOf(prefs.heartbeatHours) }
     val quota by Ntfy.quota.collectAsStateWithLifecycle()
     var quotaError by remember { mutableStateOf<String?>(null) }
     var quotaReload by remember { mutableIntStateOf(0) }
@@ -152,6 +153,13 @@ fun SettingsScreen() {
                         fontSize = 12.sp, color = C.Muted, lineHeight = 17.sp,
                     )
                 }
+                HorizontalDivider(color = C.Line)
+                Choice("\"Still running\" message", listOf(0, 2, 4, 8, 12), heartbeat, { if (it == 0) "Off" else "${it}h" }) {
+                    heartbeat = it; prefs.heartbeatHours = it
+                }
+                Text("Every message ends with battery, power, temperature, Wi-Fi and storage. " +
+                    "You're also alerted if the charger is unplugged or the battery runs low.",
+                    fontSize = 12.sp, color = C.Muted, lineHeight = 17.sp, modifier = Modifier.padding(bottom = 10.dp))
                 HorizontalDivider(color = C.Line)
                 Choice("Server attachment limit", listOf(2, 15, 25, 100), attachMb, { "$it MB" }) { attachMb = it; prefs.attachLimitMb = it }
                 Text("Free ntfy.sh allows 2 MB. Nothing bigger than this is uploaded.", fontSize = 12.sp, color = C.Muted,
